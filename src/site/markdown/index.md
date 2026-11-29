@@ -17,7 +17,7 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# ${project.name}
+# Apache Maven Script Interpreter
 
 This component provides some utilities to interpret/execute some scripts for various implementations: Groovy, and the deprecated BeanShell.
 
@@ -30,9 +30,11 @@ Dependency declaration
 <dependency>
   <groupId>org.apache.maven.shared</groupId>
   <artifactId>maven-script-interpreter</artifactId>
-  <version>${project.version}</version>
+  <version>...</version>
 </dependency>
 ```
+
+The current version is on the [Dependency Information](./dependency-info.html) page.
 
 `maven-script-interpreter` has dependency only to core interpreters library, all specific extensions should be added in your project.
 
@@ -84,7 +86,7 @@ try (ScriptRunner scriptRunner = new ScriptRunner()) {
 }
 ```
 
-#[[### Global variables]]#
+### Global variables
 
 Your scripts will have by default three global variables:
 
@@ -103,7 +105,7 @@ try (ScriptRunner scriptRunner = new ScriptRunner()) {
 }
 ```
 
-#[[### Build context]]#
+### Build context
 
 You can pass some values to your script using an execution context which have the type `Map<String, ? extends Object> context`:
 
@@ -129,7 +131,7 @@ value will be "bar"
 context.get("foo")
 ```
 
-#[[### Additional classpath entries]]#
+### Additional classpath entries
 
 You can add some additional classpath entries for your script execution
 
