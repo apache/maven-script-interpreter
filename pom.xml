@@ -27,7 +27,7 @@
   </parent>
 
   <artifactId>maven-script-interpreter</artifactId>
-  <version>1.10-SNAPSHOT</version>
+  <version>1.10</version>
 
   <name>Apache Maven Script Interpreter</name>
   <description>Utilities for Maven plugins and Java applications that execute Groovy scripts at runtime, with support for script discovery, context variables, additional classpath entries, and captured script output. BeanShell script support is deprecated.</description>
@@ -35,7 +35,7 @@
   <scm>
     <connection>scm:git:https://gitbox.apache.org/repos/asf/maven-script-interpreter.git</connection>
     <developerConnection>scm:git:https://gitbox.apache.org/repos/asf/maven-script-interpreter.git</developerConnection>
-    <tag>HEAD</tag>
+    <tag>maven-script-interpreter-1.10</tag>
     <url>https://github.com/apache/maven-script-interpreter/tree/${project.scm.tag}</url>
   </scm>
   <issueManagement>
@@ -55,7 +55,7 @@
 
   <properties>
     <slf4j.version>1.7.36</slf4j.version>
-    <project.build.outputTimestamp>2026-09-19T14:17:07Z</project.build.outputTimestamp>
+    <project.build.outputTimestamp>2026-11-29T16:00:50Z</project.build.outputTimestamp>
 
   </properties>
 
