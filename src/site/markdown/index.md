@@ -19,7 +19,9 @@ under the License.
 
 # Apache Maven Script Interpreter
 
-This component provides some utilities to interpret/execute some scripts for various implementations: Groovy, and the deprecated BeanShell.
+This library runs Groovy scripts from Java code. Maven plugins use it to run the scripts that belong to a build: [Maven Invoker Plugin](https://maven.apache.org/plugins/maven-invoker-plugin/), for example, runs the selector, pre-build and post-build scripts of each integration test with it.
+
+`ScriptRunner` finds a script by name, passes it variables and a shared context, puts extra entries on its classpath and captures its output in a log file. A script succeeds when it returns `true` or nothing. Any other return value fails the run with a `ScriptReturnException`, and an error in the script fails it with a `ScriptEvaluationException`.
 
 **BeanShell is deprecated** since 1.10: port `.bsh` scripts to Groovy. Running a BeanShell script logs a warning once per script file, also in the build log of the script, and support for BeanShell will be removed in 1.12. Callers can switch the warning off with `ScriptRunner.setBeanShellWarning(false)`, for example to let their users silence it while they port their scripts. A script with an unknown file extension runs as Groovy; up to 1.9 it ran as BeanShell. The retirement is tracked in [apache/maven#13207](https://github.com/apache/maven/issues/13207).
 
@@ -102,6 +104,20 @@ You can add more global variables as it.
 try (ScriptRunner scriptRunner = new ScriptRunner()) {
     scriptRunner.setGlobalVariable( name, value );
     ...
+}
+```
+
+### Variables for a single run
+
+Since 1.10, a `run(...)` overload takes variables that apply to that run only. They win over a global variable of the same name and do not change the runner, so one `ScriptRunner` can serve concurrent runs that each need their own values. The variables `basedir`, `scriptdir` and `context` cannot be overridden.
+
+```java
+Map<String, Object> variables = new HashMap<>();
+variables.put("name", value);
+
+try (ScriptRunner scriptRunner = new ScriptRunner()) {
+    scriptRunner.run("test", basedir.toPath(), "verify", buildContext(), variables,
+            new FileLogger(logFile));
 }
 ```
 
