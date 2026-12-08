@@ -86,6 +86,9 @@ class BeanShellScriptInterpreter implements ScriptInterpreter {
         }
     }
 
+    // BeanShell keeps shared static state, including its reflection and capability caches.
+    private static final Object EVALUATION_LOCK = new Object();
+
     private final ChildFirstURLClassLoader classLoader = new ChildFirstURLClassLoader();
 
     @Override
@@ -108,15 +111,17 @@ class BeanShellScriptInterpreter implements ScriptInterpreter {
     @Override
     public Object evaluateScript(String script, Map<String, ?> globalVariables, PrintStream scriptOutput)
             throws ScriptEvaluationException {
-        PrintStream origOut = System.out;
-        PrintStream origErr = System.err;
+        synchronized (EVALUATION_LOCK) {
+            return evaluate(script, globalVariables, scriptOutput);
+        }
+    }
 
-        try {
+    private Object evaluate(String script, Map<String, ?> globalVariables, PrintStream scriptOutput)
+            throws ScriptEvaluationException {
+        try (ScriptOutputRedirect ignored = ScriptOutputRedirect.open(scriptOutput)) {
             Interpreter engine = new Interpreter();
 
             if (scriptOutput != null) {
-                System.setErr(scriptOutput);
-                System.setOut(scriptOutput);
                 engine.setErr(scriptOutput);
                 engine.setOut(scriptOutput);
             }
@@ -155,9 +160,6 @@ class BeanShellScriptInterpreter implements ScriptInterpreter {
             } finally {
                 Thread.currentThread().setContextClassLoader(currentClassLoader);
             }
-        } finally {
-            System.setErr(origErr);
-            System.setOut(origOut);
         }
     }
 

@@ -18,13 +18,20 @@
  */
 package org.apache.maven.shared.scriptinterpreter;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -34,6 +41,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -45,6 +53,105 @@ class ScriptRunnerTest {
 
     @TempDir
     private File tempDir;
+
+    @ParameterizedTest
+    @ValueSource(strings = {"groovy", "bsh"})
+    void independentRunsKeepTheirOutputSeparate(String secondExtension) throws Exception {
+        Path script = tempDir.toPath().resolve("parallel.groovy");
+        Files.write(
+                script,
+                ("started.countDown()\n"
+                                + "assert release.await(30, java.util.concurrent.TimeUnit.SECONDS)\n"
+                                + "println(label + '-print-é')\n"
+                                + "System.out.printf('%s-out-é%n', label)\n"
+                                + "System.err.append(label + '-err-é').println()\n"
+                                + "return true\n")
+                        .getBytes(StandardCharsets.UTF_8));
+        Path secondScript = script;
+        if ("bsh".equals(secondExtension)) {
+            secondScript = tempDir.toPath().resolve("parallel.bsh");
+            Files.write(
+                    secondScript,
+                    ("started.countDown();\n"
+                                    + "if (!release.await(30, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException();\n"
+                                    + "print(label + \"-print-é\");\n"
+                                    + "System.out.println(label + \"-out-é\");\n"
+                                    + "System.err.println(label + \"-err-é\");\n"
+                                    + "return true;\n")
+                            .getBytes(StandardCharsets.UTF_8));
+        }
+        File secondScriptFile = secondScript.toFile();
+        File firstLog = new File(tempDir, "first.log");
+        File secondLog = new File(tempDir, "second.log");
+        CountDownLatch started = new CountDownLatch(2);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch releaseSecond = new CountDownLatch(1);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        PrintStream originalOut = System.out;
+        PrintStream originalErr = System.err;
+        ByteArrayOutputStream outsideOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream outsideErr = new ByteArrayOutputStream();
+        try (PrintStream consoleOut = new PrintStream(outsideOut, true, "ISO-8859-1");
+                PrintStream consoleErr = new PrintStream(outsideErr, true, "ISO-8859-1");
+                ScriptRunner first = new ScriptRunner();
+                ScriptRunner second = new ScriptRunner();
+                FileLogger firstLogger = new FileLogger(firstLog);
+                FileLogger secondLogger = new FileLogger(secondLog)) {
+            first.setGlobalVariable("started", started);
+            first.setGlobalVariable("release", releaseFirst);
+            first.setGlobalVariable("label", "first");
+            second.setGlobalVariable("started", started);
+            second.setGlobalVariable("release", releaseSecond);
+            second.setGlobalVariable("label", "second");
+            second.setBeanShellWarning(false);
+            System.setOut(consoleOut);
+            System.setErr(consoleErr);
+            try {
+                Future<?> firstRun = executor.submit(() -> {
+                    first.run("first", script.toFile(), null, firstLogger);
+                    return null;
+                });
+                Future<?> secondRun = executor.submit(() -> {
+                    second.run("second", secondScriptFile, null, secondLogger);
+                    return null;
+                });
+                assertTrue(
+                        started.await(10, TimeUnit.SECONDS),
+                        "Both scripts must reach the latch before either finishes");
+                System.out.print("outside-out-é");
+                System.err.print("outside-err-é");
+                releaseFirst.countDown();
+                firstRun.get(30, TimeUnit.SECONDS);
+                releaseSecond.countDown();
+                secondRun.get(30, TimeUnit.SECONDS);
+                assertSame(consoleOut, System.out);
+                assertSame(consoleErr, System.err);
+            } finally {
+                releaseFirst.countDown();
+                releaseSecond.countDown();
+                executor.shutdownNow();
+                try {
+                    assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS));
+                } finally {
+                    System.setOut(originalOut);
+                    System.setErr(originalErr);
+                }
+            }
+        }
+        assertEquals("outside-out-é", outsideOut.toString("ISO-8859-1"));
+        assertEquals("outside-err-é", outsideErr.toString("ISO-8859-1"));
+        String firstOutput = new String(Files.readAllBytes(firstLog.toPath()), StandardCharsets.UTF_8);
+        String secondOutput = new String(Files.readAllBytes(secondLog.toPath()), StandardCharsets.UTF_8);
+        for (String suffix : new String[] {"-print-é", "-out-é", "-err-é"}) {
+            assertTrue(firstOutput.contains("first" + suffix), firstOutput);
+            assertTrue(secondOutput.contains("second" + suffix), secondOutput);
+            assertFalse(firstOutput.contains("second" + suffix), firstOutput);
+            assertFalse(secondOutput.contains("first" + suffix), secondOutput);
+        }
+        assertFalse(firstOutput.contains("outside-"), firstOutput);
+        assertFalse(secondOutput.contains("outside-"), secondOutput);
+    }
 
     @Test
     void beanshell() throws Exception {

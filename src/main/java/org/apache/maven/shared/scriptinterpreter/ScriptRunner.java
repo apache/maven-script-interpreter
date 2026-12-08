@@ -44,8 +44,6 @@ import org.slf4j.LoggerFactory;
  */
 public class ScriptRunner implements Closeable {
 
-    private static final Object LOCK = new Object();
-
     private static final Logger LOG = LoggerFactory.getLogger(ScriptRunner.class);
 
     /**
@@ -53,6 +51,8 @@ public class ScriptRunner implements Closeable {
      * never <code>null</code>.
      */
     private final Map<String, ScriptInterpreter> scriptInterpreters;
+
+    private final Object evaluationLock = new Object();
 
     /**
      * The common set of global variables to pass into the script interpreter, never <code>null</code>.
@@ -309,7 +309,7 @@ public class ScriptRunner implements Closeable {
             scriptVariables.put("scriptdir", toFile(scriptFile.getParent()));
             scriptVariables.put("context", context);
 
-            synchronized (LOCK) {
+            synchronized (evaluationLock) {
                 result = interpreter.evaluateScript(script, scriptVariables, out);
             }
             if (logger != null) {
