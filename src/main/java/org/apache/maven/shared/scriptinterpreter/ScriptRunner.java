@@ -32,6 +32,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.apache.commons.io.FilenameUtils;
 import org.slf4j.Logger;
@@ -44,7 +46,8 @@ import org.slf4j.LoggerFactory;
  */
 public class ScriptRunner implements Closeable {
 
-    private static final Object LOCK = new Object();
+    // Registered interpreters may still replace the JVM streams during evaluation.
+    private static final ReentrantReadWriteLock EVALUATIONS = new ReentrantReadWriteLock();
 
     private static final Logger LOG = LoggerFactory.getLogger(ScriptRunner.class);
 
@@ -309,9 +312,7 @@ public class ScriptRunner implements Closeable {
             scriptVariables.put("scriptdir", toFile(scriptFile.getParent()));
             scriptVariables.put("context", context);
 
-            synchronized (LOCK) {
-                result = interpreter.evaluateScript(script, scriptVariables, out);
-            }
+            result = evaluate(interpreter, script, scriptVariables, out);
             if (logger != null) {
                 logger.consumeLine("Finished " + scriptDescription + ": " + scriptFile);
             }
@@ -325,6 +326,23 @@ public class ScriptRunner implements Closeable {
 
         if (!(result == null || Boolean.parseBoolean(String.valueOf(result)))) {
             throw new ScriptReturnException("The " + scriptDescription + " returned " + result + ".", result);
+        }
+    }
+
+    private Object evaluate(ScriptInterpreter interpreter, String script, Map<String, ?> variables, PrintStream out)
+            throws ScriptEvaluationException {
+        boolean builtIn =
+                interpreter instanceof GroovyScriptInterpreter || interpreter instanceof BeanShellScriptInterpreter;
+        if (!builtIn && EVALUATIONS.getReadHoldCount() != 0 && !EVALUATIONS.isWriteLockedByCurrentThread()) {
+            throw new ScriptEvaluationException(
+                    "A built-in script cannot start a custom interpreter during its evaluation", null);
+        }
+        Lock lock = builtIn ? EVALUATIONS.readLock() : EVALUATIONS.writeLock();
+        lock.lock();
+        try {
+            return interpreter.evaluateScript(script, variables, out);
+        } finally {
+            lock.unlock();
         }
     }
 
