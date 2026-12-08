@@ -26,11 +26,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
@@ -55,8 +57,8 @@ class ScriptRunnerTest {
     private File tempDir;
 
     @ParameterizedTest
-    @ValueSource(strings = {"groovy", "bsh"})
-    void independentRunsKeepTheirOutputSeparate(String secondExtension) throws Exception {
+    @ValueSource(strings = {"shared", "groovy", "bsh"})
+    void concurrentRunsKeepTheirOutputSeparate(String secondExtension) throws Exception {
         Path script = tempDir.toPath().resolve("parallel.groovy");
         Files.write(
                 script,
@@ -65,6 +67,7 @@ class ScriptRunnerTest {
                                 + "println(label + '-print-é')\n"
                                 + "System.out.printf('%s-out-é%n', label)\n"
                                 + "System.err.append(label + '-err-é').println()\n"
+                                + "Thread.start { println(label + '-child-é') }.join()\n"
                                 + "return true\n")
                         .getBytes(StandardCharsets.UTF_8));
         Path secondScript = script;
@@ -95,25 +98,39 @@ class ScriptRunnerTest {
         try (PrintStream consoleOut = new PrintStream(outsideOut, true, "ISO-8859-1");
                 PrintStream consoleErr = new PrintStream(outsideErr, true, "ISO-8859-1");
                 ScriptRunner first = new ScriptRunner();
-                ScriptRunner second = new ScriptRunner();
+                ScriptRunner other = new ScriptRunner();
                 FileLogger firstLogger = new FileLogger(firstLog);
                 FileLogger secondLogger = new FileLogger(secondLog)) {
-            first.setGlobalVariable("started", started);
-            first.setGlobalVariable("release", releaseFirst);
-            first.setGlobalVariable("label", "first");
-            second.setGlobalVariable("started", started);
-            second.setGlobalVariable("release", releaseSecond);
-            second.setGlobalVariable("label", "second");
+            ScriptRunner second = "shared".equals(secondExtension) ? first : other;
+            Map<String, Object> firstVariables = new HashMap<>();
+            firstVariables.put("started", started);
+            firstVariables.put("release", releaseFirst);
+            firstVariables.put("label", "first");
+            Map<String, Object> secondVariables = new HashMap<>(firstVariables);
+            secondVariables.put("release", releaseSecond);
+            secondVariables.put("label", "second");
             second.setBeanShellWarning(false);
             System.setOut(consoleOut);
             System.setErr(consoleErr);
             try {
                 Future<?> firstRun = executor.submit(() -> {
-                    first.run("first", script.toFile(), null, firstLogger);
+                    first.run(
+                            "first",
+                            script.getParent(),
+                            script.getFileName().toString(),
+                            null,
+                            firstVariables,
+                            firstLogger);
                     return null;
                 });
                 Future<?> secondRun = executor.submit(() -> {
-                    second.run("second", secondScriptFile, null, secondLogger);
+                    second.run(
+                            "second",
+                            script.getParent(),
+                            secondScriptFile.getName(),
+                            null,
+                            secondVariables,
+                            secondLogger);
                     return null;
                 });
                 assertTrue(
@@ -149,8 +166,165 @@ class ScriptRunnerTest {
             assertFalse(firstOutput.contains("second" + suffix), firstOutput);
             assertFalse(secondOutput.contains("first" + suffix), secondOutput);
         }
+        assertTrue(firstOutput.contains("first-child-é"), firstOutput);
+        if (!"bsh".equals(secondExtension)) {
+            assertTrue(secondOutput.contains("second-child-é"), secondOutput);
+        }
         assertFalse(firstOutput.contains("outside-"), firstOutput);
         assertFalse(secondOutput.contains("outside-"), secondOutput);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void restoresStreamsAfterScriptReplacesThemAndThrows(boolean capture) throws Exception {
+        PrintStream originalOut = System.out;
+        PrintStream originalErr = System.err;
+        try (GroovyScriptInterpreter interpreter = new GroovyScriptInterpreter();
+                PrintStream replacement = new PrintStream(new ByteArrayOutputStream())) {
+            assertThrows(
+                    ScriptEvaluationException.class,
+                    () -> interpreter.evaluateScript(
+                            "System.setOut(replacement); System.setErr(replacement); throw new IllegalStateException()",
+                            Collections.singletonMap("replacement", replacement),
+                            capture ? replacement : null));
+            assertSame(originalOut, System.out);
+            assertSame(originalErr, System.err);
+        } finally {
+            System.setOut(originalOut);
+            System.setErr(originalErr);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void routesDestinationsThatReferenceSystemOut(boolean wrap) throws Exception {
+        PrintStream originalOut = System.out;
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (PrintStream console = new PrintStream(bytes, true, "UTF-8")) {
+            System.setOut(console);
+            try (ScriptOutputRedirect outer = ScriptOutputRedirect.open(console)) {
+                PrintStream destination = wrap ? new PrintStream(System.out, true, "UTF-8") : System.out;
+                try (ScriptOutputRedirect inner = ScriptOutputRedirect.open(destination)) {
+                    System.out.print("nested-é");
+                }
+            }
+            assertEquals("nested-é", bytes.toString("UTF-8"));
+        } finally {
+            System.setOut(originalOut);
+        }
+    }
+
+    @Test
+    void childStopsUsingCaptureAfterEvaluationEnds() throws Exception {
+        PrintStream originalOut = System.out;
+        ByteArrayOutputStream consoleBytes = new ByteArrayOutputStream();
+        ByteArrayOutputStream scriptBytes = new ByteArrayOutputStream();
+        CountDownLatch print = new CountDownLatch(1);
+        try (PrintStream console = new PrintStream(consoleBytes, true, "UTF-8");
+                PrintStream log = new PrintStream(scriptBytes, true, "UTF-8")) {
+            System.setOut(console);
+            try (ScriptOutputRedirect outer = ScriptOutputRedirect.open(console)) {
+                FutureTask<Void> child = new FutureTask<>(() -> {
+                    assertTrue(print.await(10, TimeUnit.SECONDS));
+                    System.out.print("after evaluation");
+                    return null;
+                });
+                try (ScriptOutputRedirect inner = ScriptOutputRedirect.open(log)) {
+                    new Thread(child).start();
+                } finally {
+                    print.countDown();
+                }
+                child.get(10, TimeUnit.SECONDS);
+            }
+            assertEquals("after evaluation", consoleBytes.toString("UTF-8"));
+            assertEquals("", scriptBytes.toString("UTF-8"));
+        } finally {
+            System.setOut(originalOut);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"groovy", "custom", "bsh"})
+    void incompatibleEvaluationsRemainExclusive(String firstExtension) throws Exception {
+        String secondExtension = "bsh".equals(firstExtension) ? "bsh" : "custom";
+        Path firstScript = tempDir.toPath().resolve("first." + firstExtension);
+        Path secondScript = tempDir.toPath().resolve("second." + secondExtension);
+        for (Path script : new Path[] {firstScript, secondScript}) {
+            Files.write(script, "hook.run(); return true;".getBytes(StandardCharsets.UTF_8));
+        }
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch secondAttempted = new CountDownLatch(1);
+        CountDownLatch secondEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        Runnable waitForRelease = () -> {
+            firstEntered.countDown();
+            try {
+                assertTrue(releaseFirst.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        };
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        PrintStream originalOut = System.out;
+        try (ScriptRunner first = new ScriptRunner();
+                ScriptRunner second = new ScriptRunner();
+                FileLogger firstLog = new FileLogger(new File(tempDir, "exclusive-first.log"));
+                FileLogger secondLog = new FileLogger(new File(tempDir, "exclusive-second.log"))) {
+            for (ScriptRunner runner : new ScriptRunner[] {first, second}) {
+                runner.addScriptInterpreter("custom", new RedirectingInterpreter());
+                runner.setBeanShellWarning(false);
+            }
+            first.setGlobalVariable("hook", waitForRelease);
+            second.setGlobalVariable("hook", (Runnable) secondEntered::countDown);
+            try {
+                Future<?> firstRun = executor.submit(() -> {
+                    first.run("first", firstScript.toFile(), null, firstLog);
+                    return null;
+                });
+                assertTrue(firstEntered.await(10, TimeUnit.SECONDS));
+                Future<?> secondRun = executor.submit(() -> {
+                    secondAttempted.countDown();
+                    second.run("second", secondScript.toFile(), null, secondLog);
+                    return null;
+                });
+                assertTrue(secondAttempted.await(10, TimeUnit.SECONDS));
+                assertFalse(secondEntered.await(250, TimeUnit.MILLISECONDS));
+                releaseFirst.countDown();
+                firstRun.get(10, TimeUnit.SECONDS);
+                secondRun.get(10, TimeUnit.SECONDS);
+                assertEquals(0, secondEntered.getCount());
+                assertSame(originalOut, System.out);
+            } finally {
+                releaseFirst.countDown();
+                executor.shutdownNow();
+                try {
+                    assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+                } finally {
+                    System.setOut(originalOut);
+                }
+            }
+        }
+    }
+
+    private static class RedirectingInterpreter implements ScriptInterpreter {
+        @Override
+        public void setClassPath(List<String> classPath) {}
+
+        @Override
+        public Object evaluateScript(String script, Map<String, ?> variables, PrintStream output) {
+            PrintStream originalOut = System.out;
+            try {
+                System.setOut(output);
+                ((Runnable) variables.get("hook")).run();
+                return true;
+            } finally {
+                System.setOut(originalOut);
+            }
+        }
+
+        @Override
+        public void close() {}
     }
 
     @Test

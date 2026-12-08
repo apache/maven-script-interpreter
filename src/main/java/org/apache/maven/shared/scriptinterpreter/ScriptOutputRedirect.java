@@ -20,31 +20,31 @@ package org.apache.maven.shared.scriptinterpreter;
 
 import java.io.PrintStream;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 /**
- * Installs routing streams while evaluations are active. Each evaluation owns only the output of its calling thread.
- * The lock protects installation and removal, and is released before the script runs.
+ * Installs routing streams while evaluations are active. New threads inherit their parent's capture, which expires
+ * when the evaluation ends. The lock protects stream installation and scope accounting, and is released before the
+ * script runs. Forwarding the PrintStream operations preserves the destination's encoding and formatting behavior.
  */
 final class ScriptOutputRedirect implements AutoCloseable {
 
-    private static final ThreadLocal<PrintStream> OUTPUT = new ThreadLocal<>();
+    private static final InheritableThreadLocal<ScriptOutputRedirect> CAPTURE = new InheritableThreadLocal<>();
 
     private static RoutingPrintStream stdout;
     private static RoutingPrintStream stderr;
     private static int active;
 
-    private final PrintStream previous;
+    private final ScriptOutputRedirect parent;
+    private volatile PrintStream output;
 
-    private ScriptOutputRedirect(PrintStream previous) {
-        this.previous = previous;
+    private ScriptOutputRedirect(ScriptOutputRedirect parent, PrintStream output) {
+        this.parent = parent;
+        this.output = output;
     }
 
     static synchronized ScriptOutputRedirect open(PrintStream output) {
-        if (output == null) {
-            return null;
-        }
-        PrintStream previous = OUTPUT.get();
-        // Callers can pass the current System.out or System.err as the evaluation's destination.
+        // A caller can pass the current System.out or System.err as the destination.
         if (output instanceof RoutingPrintStream) {
             output = ((RoutingPrintStream) output).destination();
         }
@@ -54,38 +54,43 @@ final class ScriptOutputRedirect implements AutoCloseable {
             System.setOut(stdout);
             System.setErr(stderr);
         }
-        OUTPUT.set(output);
+        ScriptOutputRedirect capture = new ScriptOutputRedirect(CAPTURE.get(), output);
+        CAPTURE.set(capture);
         active++;
-        return new ScriptOutputRedirect(previous);
+        return capture;
     }
 
     @Override
     public void close() {
         synchronized (ScriptOutputRedirect.class) {
-            if (previous == null) {
-                OUTPUT.remove();
+            output = null;
+            if (parent == null) {
+                CAPTURE.remove();
             } else {
-                OUTPUT.set(previous);
+                CAPTURE.set(parent);
             }
-            if (--active == 0) {
-                if (System.out == stdout) {
-                    System.setOut(stdout.original);
-                }
-                if (System.err == stderr) {
-                    System.setErr(stderr.original);
-                }
+            active--;
+            // Restore the streams even if an evaluation replaced them.
+            if (active == 0) {
+                System.setOut(stdout.original);
+                System.setErr(stderr.original);
                 stdout = null;
                 stderr = null;
+            } else {
+                if (System.out != stdout) {
+                    System.setOut(stdout);
+                }
+                if (System.err != stderr) {
+                    System.setErr(stderr);
+                }
             }
         }
     }
 
-    /**
-     * Forward text operations before encoding so each destination keeps its own character set.
-     */
     private static final class RoutingPrintStream extends PrintStream {
 
         private final PrintStream original;
+        private final ThreadLocal<Boolean> forwarding = new ThreadLocal<>();
 
         private RoutingPrintStream(PrintStream original) {
             super(original);
@@ -93,170 +98,197 @@ final class ScriptOutputRedirect implements AutoCloseable {
         }
 
         private PrintStream destination() {
-            PrintStream output = OUTPUT.get();
-            return output == null ? original : output;
+            for (ScriptOutputRedirect capture = CAPTURE.get(); capture != null; capture = capture.parent) {
+                PrintStream output = capture.output;
+                if (output != null) {
+                    return output;
+                }
+            }
+            return original;
+        }
+
+        private void forward(Consumer<PrintStream> operation) {
+            if (Boolean.TRUE.equals(forwarding.get())) {
+                // A destination can wrap this stream and forward back to it.
+                operation.accept(original);
+                return;
+            }
+            forwarding.set(Boolean.TRUE);
+            try {
+                operation.accept(destination());
+            } finally {
+                forwarding.remove();
+            }
         }
 
         @Override
         public void write(int value) {
-            destination().write(value);
+            forward(stream -> stream.write(value));
         }
 
         @Override
         public void write(byte[] bytes, int offset, int length) {
-            destination().write(bytes, offset, length);
+            forward(stream -> stream.write(bytes, offset, length));
         }
 
         @Override
         public void print(boolean value) {
-            destination().print(value);
+            forward(stream -> stream.print(value));
         }
 
         @Override
         public void print(char value) {
-            destination().print(value);
+            forward(stream -> stream.print(value));
         }
 
         @Override
         public void print(int value) {
-            destination().print(value);
+            forward(stream -> stream.print(value));
         }
 
         @Override
         public void print(long value) {
-            destination().print(value);
+            forward(stream -> stream.print(value));
         }
 
         @Override
         public void print(float value) {
-            destination().print(value);
+            forward(stream -> stream.print(value));
         }
 
         @Override
         public void print(double value) {
-            destination().print(value);
+            forward(stream -> stream.print(value));
         }
 
         @Override
         public void print(char[] value) {
-            destination().print(value);
+            forward(stream -> stream.print(value));
         }
 
         @Override
         public void print(String value) {
-            destination().print(value);
+            forward(stream -> stream.print(value));
         }
 
         @Override
         public void print(Object value) {
-            destination().print(value);
+            forward(stream -> stream.print(value));
         }
 
         @Override
         public void println() {
-            destination().println();
+            forward(PrintStream::println);
         }
 
         @Override
         public void println(boolean value) {
-            destination().println(value);
+            forward(stream -> stream.println(value));
         }
 
         @Override
         public void println(char value) {
-            destination().println(value);
+            forward(stream -> stream.println(value));
         }
 
         @Override
         public void println(int value) {
-            destination().println(value);
+            forward(stream -> stream.println(value));
         }
 
         @Override
         public void println(long value) {
-            destination().println(value);
+            forward(stream -> stream.println(value));
         }
 
         @Override
         public void println(float value) {
-            destination().println(value);
+            forward(stream -> stream.println(value));
         }
 
         @Override
         public void println(double value) {
-            destination().println(value);
+            forward(stream -> stream.println(value));
         }
 
         @Override
         public void println(char[] value) {
-            destination().println(value);
+            forward(stream -> stream.println(value));
         }
 
         @Override
         public void println(String value) {
-            destination().println(value);
+            forward(stream -> stream.println(value));
         }
 
         @Override
         public void println(Object value) {
-            destination().println(value);
+            forward(stream -> stream.println(value));
         }
 
         @Override
         public PrintStream printf(String format, Object... args) {
-            destination().printf(format, args);
+            forward(stream -> stream.printf(format, args));
             return this;
         }
 
         @Override
         public PrintStream printf(Locale locale, String format, Object... args) {
-            destination().printf(locale, format, args);
+            forward(stream -> stream.printf(locale, format, args));
             return this;
         }
 
         @Override
         public PrintStream format(String format, Object... args) {
-            destination().format(format, args);
+            forward(stream -> stream.format(format, args));
             return this;
         }
 
         @Override
         public PrintStream format(Locale locale, String format, Object... args) {
-            destination().format(locale, format, args);
+            forward(stream -> stream.format(locale, format, args));
             return this;
         }
 
         @Override
         public PrintStream append(char value) {
-            destination().append(value);
+            forward(stream -> stream.append(value));
             return this;
         }
 
         @Override
         public PrintStream append(CharSequence value) {
-            destination().append(value);
+            forward(stream -> stream.append(value));
             return this;
         }
 
         @Override
         public PrintStream append(CharSequence value, int start, int end) {
-            destination().append(value, start, end);
+            forward(stream -> stream.append(value, start, end));
             return this;
         }
 
         @Override
         public void flush() {
-            destination().flush();
+            forward(PrintStream::flush);
         }
 
         @Override
         public void close() {
-            destination().close();
+            forward(PrintStream::close);
         }
 
         @Override
         public boolean checkError() {
-            return destination().checkError();
+            if (Boolean.TRUE.equals(forwarding.get())) {
+                return original.checkError();
+            }
+            forwarding.set(Boolean.TRUE);
+            try {
+                return destination().checkError();
+            } finally {
+                forwarding.remove();
+            }
         }
     }
 }
