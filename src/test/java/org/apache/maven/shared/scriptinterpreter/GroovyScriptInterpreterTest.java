@@ -22,10 +22,11 @@ import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -40,7 +41,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -51,7 +51,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class GroovyScriptInterpreterTest {
 
     @TempDir
-    private File tempDir;
+    private Path tempDir;
 
     @Test
     void evaluateScript() throws Exception {
@@ -77,7 +77,7 @@ class GroovyScriptInterpreterTest {
         }
 
         String testClassPath =
-                new File("target/test-classes/class-path.txt").toURI().getPath();
+                Paths.get("target/test-classes/class-path.txt").toUri().getPath();
         assertEquals(testClassPath, out.toString());
     }
 
@@ -86,7 +86,8 @@ class GroovyScriptInterpreterTest {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (ScriptInterpreter interpreter = new GroovyScriptInterpreter()) {
 
-            List<String> classPath = Collections.singletonList(new File("src/test-class-path").getAbsolutePath());
+            List<String> classPath = Collections.singletonList(
+                    Paths.get("src/test-class-path").toAbsolutePath().toString());
             interpreter.setClassPath(classPath);
 
             assertEquals(
@@ -98,7 +99,7 @@ class GroovyScriptInterpreterTest {
         }
 
         String testClassPath =
-                new File("src/test-class-path/class-path.txt").toURI().getPath();
+                Paths.get("src/test-class-path/class-path.txt").toUri().getPath();
         assertEquals(testClassPath, out.toString());
     }
 
@@ -134,12 +135,12 @@ class GroovyScriptInterpreterTest {
      */
     @Test
     void groovyClassesAreLoadedParentFirstOtherClassesChildFirst() throws Exception {
-        File classesDir = compileShadowClasses();
+        Path classesDir = compileShadowClasses();
 
         try (GroovyScriptInterpreter.GroovyParentFirstRootLoader loader =
                 new GroovyScriptInterpreter.GroovyParentFirstRootLoader(
                         getClass().getClassLoader())) {
-            loader.addURL(classesDir.toURI().toURL());
+            loader.addURL(classesDir.toUri().toURL());
 
             assertSame(groovy.lang.Binding.class, loader.loadClass("groovy.lang.Binding"));
 
@@ -154,11 +155,12 @@ class GroovyScriptInterpreterTest {
      */
     @Test
     void evaluateScriptWithShadowedGroovyOnClassPath() throws Exception {
-        File classesDir = compileShadowClasses();
+        Path classesDir = compileShadowClasses();
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (ScriptInterpreter interpreter = new GroovyScriptInterpreter()) {
-            interpreter.setClassPath(Collections.singletonList(classesDir.getAbsolutePath()));
+            interpreter.setClassPath(
+                    Collections.singletonList(classesDir.toAbsolutePath().toString()));
             assertEquals(
                     Boolean.TRUE,
                     interpreter.evaluateScript("print \"Test\"\nreturn true", null, new PrintStream(out)));
@@ -172,19 +174,19 @@ class GroovyScriptInterpreterTest {
      * directory usable as an additional class path entry. This stands in for the incompatible Groovy version that
      * <code>addTestClassPath</code> puts in front of the interpreter's own.
      */
-    private File compileShadowClasses() throws Exception {
+    private Path compileShadowClasses() throws Exception {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         assumeTrue(compiler != null, "JDK compiler is not available");
 
-        File sourceDir = new File(tempDir, "src");
-        File classesDir = new File(tempDir, "classes");
-        assertTrue(classesDir.mkdirs() || classesDir.isDirectory());
+        Path sourceDir = tempDir.resolve("src");
+        Path classesDir = tempDir.resolve("classes");
+        Files.createDirectories(classesDir);
 
-        File binding = writeSource(
+        Path binding = writeSource(
                 sourceDir, "groovy/lang/Binding.java", "package groovy.lang;\n\npublic class Binding {\n}\n");
-        File script =
+        Path script =
                 writeSource(sourceDir, "groovy/lang/Script.java", "package groovy.lang;\n\npublic class Script {\n}\n");
-        File filenameUtils = writeSource(
+        Path filenameUtils = writeSource(
                 sourceDir,
                 "org/apache/commons/io/FilenameUtils.java",
                 "package org.apache.commons.io;\n\npublic class FilenameUtils {\n}\n");
@@ -196,20 +198,19 @@ class GroovyScriptInterpreterTest {
                         null,
                         null,
                         "-d",
-                        classesDir.getAbsolutePath(),
-                        binding.getAbsolutePath(),
-                        script.getAbsolutePath(),
-                        filenameUtils.getAbsolutePath()),
+                        classesDir.toAbsolutePath().toString(),
+                        binding.toAbsolutePath().toString(),
+                        script.toAbsolutePath().toString(),
+                        filenameUtils.toAbsolutePath().toString()),
                 "compilation of the shadowing classes failed");
 
         return classesDir;
     }
 
-    private File writeSource(File sourceDir, String relativePath, String content) throws Exception {
-        File sourceFile = new File(sourceDir, relativePath);
-        assertTrue(sourceFile.getParentFile().mkdirs()
-                || sourceFile.getParentFile().isDirectory());
-        Files.write(sourceFile.toPath(), content.getBytes(StandardCharsets.UTF_8));
+    private Path writeSource(Path sourceDir, String relativePath, String content) throws Exception {
+        Path sourceFile = sourceDir.resolve(relativePath);
+        Files.createDirectories(sourceFile.getParent());
+        Files.write(sourceFile, content.getBytes(StandardCharsets.UTF_8));
         return sourceFile;
     }
 
