@@ -25,6 +25,9 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -173,6 +176,49 @@ public class FileLoggerTest {
      * sets an internal error flag that {@link FileLogger#consumeLine(String)} never checked,
      * silently losing the message. Verifies that a write failure is now reported instead.
      */
+    @Test
+    void lineIsWrittenToTheFileAtOnce() throws Exception {
+        assertEquals(Arrays.asList("Test1\n", "Test2\n"), writesOf(null));
+        assertEquals(Arrays.asList("Test1\n", "Test2\n"), writesOf(new TestMirrorHandler()));
+    }
+
+    private static List<String> writesOf(FileLoggerMirrorHandler mirrorHandler) throws IOException {
+        List<String> writes = new ArrayList<>();
+        try (FileLogger fileLogger = new FileLogger(new File("test.log"), mirrorHandler) {
+            @Override
+            protected OutputStream createOutputStream(Path outputPath) {
+                return new OutputStream() {
+                    @Override
+                    public void write(int b) {
+                        write(new byte[] {(byte) b}, 0, 1);
+                    }
+
+                    @Override
+                    public void write(byte[] b, int off, int len) {
+                        writes.add(new String(b, off, len, StandardCharsets.UTF_8));
+                    }
+                };
+            }
+        }) {
+            fileLogger.consumeLine("Test1");
+            fileLogger.consumeLine("Test2");
+        }
+        return writes;
+    }
+
+    @Test
+    void lineTerminatorSplitBetweenWritesIsNormalized(@TempDir File tempDir) throws Exception {
+        File outputFile = new File(tempDir, "test.log");
+
+        try (FileLogger fileLogger = new FileLogger(outputFile)) {
+            for (String chunk : new String[] {"a\r", "\nb\r", "c\r\r", "\n", "d\r"}) {
+                fileLogger.getOutputStream().write(chunk.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+
+        assertEquals("a\nb\nc\nd\n", new String(Files.readAllBytes(outputFile.toPath()), StandardCharsets.UTF_8));
+    }
+
     @Test
     void consumeLineReportsAFailedWrite(@TempDir File tempDir) throws Exception {
         File outputFile = new File(tempDir, "test.log");

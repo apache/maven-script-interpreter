@@ -158,8 +158,7 @@ public class FileLogger implements ExecutionLogger, AutoCloseable {
     @Override
     public void consumeLine(String line) {
         try {
-            outputStream.write(line.getBytes(StandardCharsets.UTF_8));
-            outputStream.write('\n');
+            outputStream.write((line + '\n').getBytes(StandardCharsets.UTF_8));
             outputStream.flush();
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to write to log file " + file, e);
@@ -188,59 +187,25 @@ public class FileLogger implements ExecutionLogger, AutoCloseable {
      * line terminators before forwarding, both the underlying file and the mirror always use the
      * same {@code \n} separators, independent of the platform.
      */
-    private static class MirrorStreamWrapper extends OutputStream {
-        private final OutputStream out;
-
+    private static class MirrorStreamWrapper extends LineFeedNormalizer {
         private final FileLoggerMirrorHandler mirrorHandler;
 
         private final ByteArrayOutputStream lineBuffer = new ByteArrayOutputStream();
 
-        private boolean lastWasCR;
-
         MirrorStreamWrapper(OutputStream out, FileLoggerMirrorHandler mirrorHandler) {
-            this.out = out;
+            super(out);
             this.mirrorHandler = mirrorHandler;
         }
 
         @Override
-        public void write(int b) throws IOException {
-            writeByte(b);
-        }
-
-        @Override
-        public void write(byte[] b, int off, int len) throws IOException {
-            for (int i = off; i < off + len; i++) {
-                writeByte(b[i] & 0xFF);
-            }
-        }
-
-        private void writeByte(int b) throws IOException {
-            if (b == '\r') {
-                lastWasCR = true;
-                return;
-            }
-            if (lastWasCR) {
-                lastWasCR = false;
-                emit('\n');
-                if (b == '\n') {
-                    return;
-                }
-            }
-            emit(b);
-        }
-
-        private void emit(int b) throws IOException {
-            out.write(b);
-            lineBuffer.write(b);
+        protected void emit(byte[] normalized, int len) throws IOException {
+            super.emit(normalized, len);
+            lineBuffer.write(normalized, 0, len);
         }
 
         @Override
         public void flush() throws IOException {
-            if (lastWasCR) {
-                lastWasCR = false;
-                emit('\n');
-            }
-            out.flush();
+            super.flush();
 
             byte[] bytes = lineBuffer.toByteArray();
             int len = bytes.length;
@@ -258,12 +223,6 @@ public class FileLogger implements ExecutionLogger, AutoCloseable {
 
             // clear buffer
             lineBuffer.reset();
-        }
-
-        @Override
-        public void close() throws IOException {
-            flush();
-            out.close();
         }
     }
 
@@ -283,36 +242,45 @@ public class FileLogger implements ExecutionLogger, AutoCloseable {
 
         @Override
         public void write(int b) throws IOException {
-            writeByte(b);
+            write(new byte[] {(byte) b}, 0, 1);
         }
 
+        /**
+         * Forwards the bytes with a single write. The file is not buffered, because scripts read the log while it is
+         * still open, so a write per byte would be a system call per byte.
+         */
         @Override
         public void write(byte[] b, int off, int len) throws IOException {
+            byte[] normalized = new byte[len + 1]; // one more for the CR of the previous write
+            int count = 0;
             for (int i = off; i < off + len; i++) {
-                writeByte(b[i] & 0xFF);
+                if (b[i] == '\r') {
+                    lastWasCR = true;
+                    continue;
+                }
+                if (lastWasCR) {
+                    lastWasCR = false;
+                    normalized[count++] = '\n';
+                    if (b[i] == '\n') {
+                        continue;
+                    }
+                }
+                normalized[count++] = b[i];
+            }
+            if (count > 0) {
+                emit(normalized, count);
             }
         }
 
-        private void writeByte(int b) throws IOException {
-            if (b == '\r') {
-                lastWasCR = true;
-                return;
-            }
-            if (lastWasCR) {
-                lastWasCR = false;
-                out.write('\n');
-                if (b == '\n') {
-                    return;
-                }
-            }
-            out.write(b);
+        protected void emit(byte[] normalized, int len) throws IOException {
+            out.write(normalized, 0, len);
         }
 
         @Override
         public void flush() throws IOException {
             if (lastWasCR) {
                 lastWasCR = false;
-                out.write('\n');
+                emit(new byte[] {'\n'}, 1);
             }
             out.flush();
         }
