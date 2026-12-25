@@ -111,6 +111,10 @@ try (ScriptRunner scriptRunner = new ScriptRunner()) {
 
 Since 1.10, a `run(...)` overload takes variables that apply to that run only. They win over a global variable of the same name and do not change the runner, so one `ScriptRunner` can serve concurrent runs that each need their own values. The variables `basedir`, `scriptdir` and `context` cannot be overridden.
 
+Groovy scripts can evaluate concurrently on the same runner. BeanShell evaluations serialize with each other, and custom interpreters registered with a runner evaluate exclusively. Configure the runner before starting concurrent runs and close it after they finish.
+
+The built-in interpreters capture stdout and stderr from the evaluation thread and threads created by that evaluation. Threads from an existing pool keep their existing output destination. When an evaluation ends, its child threads stop writing to its log. Scripts should use the supplied output or normal printing operations. Replacing JVM streams with `System.setOut` or `System.setErr` during a script can interfere with other active evaluations until the routing streams are restored.
+
 ```java
 Map<String, Object> variables = new HashMap<>();
 variables.put("name", value);

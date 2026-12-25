@@ -38,9 +38,12 @@ This library runs inside the JVM of its caller, usually a Maven plugin:
   the signature or the behavior of an existing `run(...)` method.
 - BeanShell support is deprecated since 1.10. Do not add BeanShell features;
   the removal is tracked in [apache/maven#13207](https://github.com/apache/maven/issues/13207).
-- Both interpreters replace `System.out` and `System.err` for the whole JVM
-  while a script runs, and `ScriptRunner` serializes evaluation behind a static
-  lock to keep that safe (#205). Do not evaluate a script outside that lock.
+- Built-in interpreters capture output from the evaluation thread and its new
+  child threads while the evaluation is active. BeanShell evaluations serialize
+  with each other because BeanShell has static state.
+- Evaluate registered custom interpreters through ScriptRunner. It gives them
+  exclusive access during evaluation for compatibility with implementations that
+  temporarily replace the JVM streams. Prefer writing to the supplied stream.
 
 ## Coding
 
