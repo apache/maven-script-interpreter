@@ -140,17 +140,9 @@ class GroovyScriptInterpreter implements ScriptInterpreter {
     @Override
     public Object evaluateScript(String script, Map<String, ?> globalVariables, PrintStream scriptOutput)
             throws ScriptEvaluationException {
-        PrintStream origOut = System.out;
-        PrintStream origErr = System.err;
 
         ClassLoader currentClassLoader = Thread.currentThread().getContextClassLoader();
-        try {
-
-            if (scriptOutput != null) {
-                System.setErr(scriptOutput);
-                System.setOut(scriptOutput);
-            }
-
+        try (ScriptOutputRedirect ignored = ScriptOutputRedirect.open(scriptOutput)) {
             CompilerConfiguration compilerConfiguration = new CompilerConfiguration(CompilerConfiguration.DEFAULT);
             if (targetBytecode != null) {
                 compilerConfiguration.setTargetBytecode(normalizeTargetBytecode(targetBytecode));
@@ -165,8 +157,6 @@ class GroovyScriptInterpreter implements ScriptInterpreter {
             throw new ScriptEvaluationException(e);
         } finally {
             Thread.currentThread().setContextClassLoader(currentClassLoader);
-            System.setErr(origErr);
-            System.setOut(origOut);
         }
     }
 

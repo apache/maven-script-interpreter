@@ -53,6 +53,12 @@ public interface ScriptInterpreter extends Closeable {
 
     /**
      * Evaluates the specified script.
+     * <p>
+     * Custom interpreters should send output directly to the provided stream when possible. ScriptRunner runs
+     * custom interpreters exclusively for compatibility with implementations that temporarily replace JVM streams.
+     * A built-in evaluation cannot synchronously invoke a custom interpreter through another run.
+     * The built-in interpreters capture output on the evaluation thread and threads it creates while the
+     * evaluation is active. Pre-existing worker threads keep their existing output destination.
      *
      * @param script          The script contents to evaluate, must not be <code>null</code>.
      * @param globalVariables The global variables (as a mapping from variable name to value) to define for the script,
